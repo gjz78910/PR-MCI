@@ -174,41 +174,41 @@ Supplementary materials in `supplementary_material/` organized by reviewer quest
 ### Methodology Questions
 
 **Q: How was the taxonomy developed? What are the definitions of each category?**  
-→ `taxonomy_definitions.md` - Complete taxonomy definitions and examples for all eight PR-MCI categories
+→ [`taxonomy_definitions.md`](supplementary_material/taxonomy_definitions.md) - Complete taxonomy definitions and examples for all eight PR-MCI categories
 
 **Q: Why was Qwen3-Embedding-0.6B chosen? How does the embedding method compare to the heuristic?**  
-→ `embedding_method_justification.md` - Justification for model selection, implementation details, and performance comparison
+→ [`embedding_method_justification.md`](supplementary_material/embedding_method_justification.md) - Justification for model selection, implementation details, and performance comparison
 
 **Q: How were the component weights (30-40-30) determined? Are they arbitrary?**  
-→ `ablation_study.md` - Component importance analysis showing how F1 and RQ1 trends change when removing each component
+→ [`ablation_study.md`](supplementary_material/ablation_study.md) - Component importance analysis showing how F1 and RQ1 trends change when removing each component
 
 **Q: What does the heuristic method miss? How valid is the construct?**  
-→ `construct_validity_analysis.md` - Analysis of false positives and false negatives identifying semantic mismatches the heuristic misses
+→ [`construct_validity_analysis.md`](supplementary_material/construct_validity_analysis.md) - Analysis of false positives and false negatives identifying semantic mismatches the heuristic misses
 
 ### RQ1: Prevalence Questions
 
 **Q: How robust are the prevalence findings across different thresholds?**  
-→ `sensitivity_analysis.md` - Threshold sensitivity analysis showing robustness across threshold values (0.55-0.65)
+→ [`sensitivity_analysis.md`](supplementary_material/sensitivity_analysis.md) - Threshold sensitivity analysis showing robustness across threshold values (0.55-0.65)
 
 **Q: Can we compare human vs agent PR-MCI prevalence?**  
-→ `human_pr_analysis.md` - Analysis of human-PR dataset feasibility showing why comparison is not possible due to missing commit data
+→ [`human_pr_analysis.md`](supplementary_material/human_pr_analysis.md) - Analysis of human-PR dataset feasibility showing why comparison is not possible due to missing commit data
 
 ### RQ2: Taxonomy Questions
 
 **Q: What are real examples of each PR-MCI type?**  
-→ `pr_mci_examples.md` - Real examples of different PR-MCI types with descriptions and actual code changes
+→ [`pr_mci_examples.md`](supplementary_material/pr_mci_examples.md) - Real examples of different PR-MCI types with descriptions and actual code changes
 
 **Q: Why are "Other" and "Mixed" combined into one category?**  
-→ `other_mixed_justification.md` - Justification for combining categories with distribution analysis
+→ [`other_mixed_justification.md`](supplementary_material/other_mixed_justification.md) - Justification for combining categories with distribution analysis
 
 **Q: What causes PR-MCI? Why do agents produce inconsistent descriptions?**  
-→ `root_cause_analysis.md` - Deep dive into root causes with hypothesis testing and category-specific analysis
+→ [`root_cause_analysis.md`](supplementary_material/root_cause_analysis.md) - Deep dive into root causes with hypothesis testing and category-specific analysis
 
 ### RQ3: Association Questions
 
 **Q: What are the detailed regression results controlling for confounders?**  
-→ `regression_results.md` - Detailed regression analysis results for acceptance rate, comment count, and time to merge
+→ [`regression_results.md`](supplementary_material/regression_results.md) - Detailed regression analysis results for acceptance rate, comment count, and time to merge
 
 **Q: Is the binary threshold justified? What about "partial" PRs?**  
-→ `rq3_3level_robustness.md` - Robustness check showing partial PRs have intermediate outcomes between aligned and misaligned
+→ [`rq3_3level_robustness.md`](supplementary_material/rq3_3level_robustness.md) - Robustness check showing partial PRs have intermediate outcomes between aligned and misaligned
 
