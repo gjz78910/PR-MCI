@@ -17,7 +17,7 @@ Replication package for analyzing Message-Code Inconsistency (PR-MCI) in AI agen
 ## Prerequisites
 
 - Python 3.10+
-- Conda environment: `conda activate msr26`
+- Conda (for environment management)
 - Access to HuggingFace `hao-li/AIDev` dataset (for Step 1)
 - Manual annotations provided in `data/` (no re-annotation needed)
 
@@ -26,6 +26,12 @@ Replication package for analyzing Message-Code Inconsistency (PR-MCI) in AI agen
 ### Step 1: Setup
 
 ```bash
+# Create conda environment (if not already created)
+conda create -n msr26 python=3.10 -y
+
+# Activate environment
+conda activate msr26
+
 # Install dependencies
 pip install -r requirements.txt
 ```

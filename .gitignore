@@ -19,6 +19,7 @@ ENV/
 
 # IDE files
 .vscode/
+.cursor/
 .idea/
 *.swp
 *.swo

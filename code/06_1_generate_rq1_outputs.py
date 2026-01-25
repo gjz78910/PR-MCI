@@ -145,7 +145,7 @@ def generate_rq1_figures():
     
     # Figure 1: RQ1 Heatmap (Agent × Task) - ESSENTIAL
     print("\n[1] figure_rq1_heatmap.pdf")
-    fig, ax = plt.subplots(figsize=(7.5, 5))
+    fig, ax = plt.subplots(figsize=(8, 4))
     sns.heatmap(matrix, annot=True, fmt='.1f', cmap='OrRd', 
                 cbar_kws={'label': 'High-MCI Rate (%)'}, ax=ax)
     # ax.set_title('High-MCI Prevalence by Agent and Task Type', fontsize=14, fontweight='bold')
