@@ -1,0 +1,17 @@
+{
+  "k_folds": 5,
+  "threshold_mean": 0.6063999999999999,
+  "threshold_std": 0.008049844718999201,
+  "threshold_min": 0.592,
+  "threshold_max": 0.6099999999999999,
+  "threshold_range": 0.017999999999999905,
+  "f1_test_mean": 0.5999023199023199,
+  "f1_test_std": 0.1349717967737913,
+  "precision_test_mean": 0.7326190476190476,
+  "precision_test_std": 0.1717168541656152,
+  "recall_test_mean": 0.5359307359307359,
+  "recall_test_std": 0.17240500918192506,
+  "full_dataset_threshold": 0.6099999999999999,
+  "full_dataset_f1": 0.6216216216216216,
+  "threshold_difference": 0.0035999999999999366
+}

@@ -1,0 +1,22 @@
+{
+  "chi2_acceptance": {
+    "statistic": 643.0536867119042,
+    "p_value": 7.241188199080761e-142
+  },
+  "mw_reviews": {
+    "statistic": 4443314.0,
+    "p_value": 0.038850287190241244
+  },
+  "mw_comments": {
+    "statistic": 4456511.0,
+    "p_value": 0.012235091357915116
+  },
+  "mw_time_to_merge": {
+    "statistic": 1337314.5,
+    "p_value": 1.4047488711633071e-08
+  },
+  "cliffs_delta_reviews": -0.04171243354412157,
+  "cliffs_delta_comments": -0.03886624238713419,
+  "cliffs_delta_time_to_merge": 0.31039377038128685,
+  "cramers_v_acceptance": 0.16631834639603577
+}

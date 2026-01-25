@@ -1,0 +1,1564 @@
+# PR Annotation: 3128644174
+
+## 📊 PR Metadata
+
+- **PR ID:** 3128644174
+- **PR Number:** #1901
+- **Agent:** OpenAI Codex
+- **Task Type:** Refactor
+- **GitHub URL:** https://github.com/MontrealAI/AGI-Alpha-Agent-v0/pull/1901
+
+## 📈 Code Change Statistics
+
+- **Files Changed:** 3
+  - Source files: 3
+  - Test files: 0
+  - Doc files: 0
+  - Config files: 0
+- **Lines:** +0 / -1450 (total churn: 1450)
+- **File types:** .py:3
+
+---
+
+## 📝 PR Title
+
+```
+[alpha_factory] remove unused world model demos
+```
+
+## 📄 PR Description (Body)
+
+```
+## Summary
+- delete obsolete `alpha_asi_world_model_demo_v[2-4].py`
+
+## Testing
+- `python scripts/check_python_deps.py` *(fails: Missing packages)*
+- `python check_env.py --auto-install` *(fails: KeyboardInterrupt)*
+- `pytest -q` *(fails: ModuleNotFoundError: No module named 'numpy')*
+
+------
+https://chatgpt.com/codex/tasks/task_e_6845e440b3a8833388038f5f0d0fd84f
+```
+
+---
+
+## 📁 Files Changed
+
+alpha_factory_v1/demos/alpha_asi_world_model/alpha_asi_world_model_demo_v2.py|alpha_factory_v1/demos/alpha_asi_world_model/alpha_asi_world_model_demo_v3.py|alpha_factory_v1/demos/alpha_asi_world_model/alpha_asi_world_model_demo_v4.py
+
+---
+
+## 🔧 Code Patches (Full Diffs)
+
+@@ -1,497 +0,0 @@
+-# SPDX-License-Identifier: Apache-2.0
+-# alpha_asi_world_model_demo.py ─ Alpha-Factory v1 👁️✨ (2025-04-25)
+-# ============================================================================
+-# Fully-agentic α-AGI demo:
+-#   • POET-style ⤳ endlessly-diverse curriculum
+-#   • MuZero-style ⤳ model-based learner + planning hooks
+-#   • ≥ 5 autonomous Alpha-Factory agents orchestrated by an in-proc A2A bus
+-#   • Local-first (CPU) ▸ auto-accelerates on GPU ▸ optional LLM helpers
+-#
+-# Zero external services required; runs from `python -m ... --demo`
+-# ----------------------------------------------------------------------------
+-# For maintainability, large-scale deployments should break this single file
+-# into packages, add unit tests, linting, type-checking & CI.  This reference
+-# implementation is kept monolithic for tutorial clarity & copy-pasta ease.
+-# ============================================================================
+-from __future__ import annotations
+-
+-import argparse
+-import asyncio
+-import importlib
+-import json
+-import os
+-import random
+-import sys
+-import threading
+-from dataclasses import dataclass
+-from pathlib import Path
+-from typing import Callable, Dict, List, Optional, Tuple
+-
+-import numpy as np
+-import torch
+-import torch.nn as nn
+-import torch.nn.functional as F
+-from fastapi import FastAPI, WebSocket
+-from fastapi.middleware.cors import CORSMiddleware
+-from torch import optim
+-import uvicorn
+-
+-# ─────────────────────────────────────────────────────────────────────────────
+-# 1.  REPRODUCIBILITY ─ deterministic seed
+-# ─────────────────────────────────────────────────────────────────────────────
+-_SEED = int(os.getenv("ALPHA_ASI_SEED", "42"))
+-random.seed(_SEED)
+-np.random.seed(_SEED)
+-torch.manual_seed(_SEED)
+-
+-
+-# ─────────────────────────────────────────────────────────────────────────────
+-# 2.  RUNTIME CONFIG  (editable via env or CLI in prod)
+-# ─────────────────────────────────────────────────────────────────────────────
+-@dataclass
+-class Config:
+-    env_batch: int = 1
+-    buffer_limit: int = 50_000
+-    hidden: int = 128
+-    lr: float = 1e-3
+-    train_batch: int = 128
+-    ui_tick: int = 100
+-    max_steps: int = 100_000
+-    device: str = "cuda" if torch.cuda.is_available() else "cpu"
+-
+-
+-CFG = Config()
+-
+-
+-# ─────────────────────────────────────────────────────────────────────────────
+-# 3.  A2A MESSAGE BUS  •  AGENT BASE-CLASS  •  DYNAMIC LOADER
+-# ─────────────────────────────────────────────────────────────────────────────
+-class A2ABus:
+-    """Ultra-light, in-proc pub-sub hub.  Swap with Redis/NATS for scale."""
+-
+-    _subs: Dict[str, List[Callable[[dict], None]]] = {}
+-    _lock = threading.Lock()
+-
+-    @classmethod
+-    def subscribe(cls, topic: str, cb: Callable[[dict], None]):
+-        with cls._lock:
+-            cls._subs.setdefault(topic, []).append(cb)
+-
+-    @classmethod
+-    def publish(cls, topic: str, msg: dict):
+-        with cls._lock:
+-            for cb in list(cls._subs.get(topic, [])):
+-                try:
+-                    cb(msg)
+-                except Exception as exc:  # pragma: no cover
+-                    print(f"[A2A] handler error on {topic}: {exc}", file=sys.stderr)
+-
+-
+-class Agent:
+-    """Minimal contract every Alpha-Factory micro-agent follows."""
+-
+-    def __init__(self, name: str):
+-        self.name = name
+-        A2ABus.subscribe(name, self._on)
+-
+-    def _on(self, msg: dict):
+-        try:
+-            self.handle(msg)
+-        except Exception as exc:  # pragma: no cover
+-            print(f"[{self.name}] crash: {exc}", file=sys.stderr)
+-
+-    def emit(self, topic: str, msg: dict):
+-        A2ABus.publish(topic, msg)
+-
+-    def handle(self, msg: dict) -> None:  # override in subclasses
+-        raise NotImplementedError
+-
+-
+-# ── dynamic agent import (≥ 5 real agents or stub fallbacks) ────────────────
+-REQUIRED = [
+-    "planning_agent.PlanningAgent",
+-    "research_agent.ResearchAgent",
+-    "strategy_agent.StrategyAgent",
+-    "market_agent.MarketAnalysisAgent",
+-    "codegen_agent.CodeGenAgent",
+-    "safety_agent.SafetyAgent",
+-]
+-MODROOT = "alpha_factory_v1.backend.agents."
+-AGENTS: Dict[str, Agent] = {}
+-
+-
+-def _boot(path: str):
+-    module_path, cls_name = (MODROOT + path).rsplit(".", 1)
+-    try:
+-        cls = getattr(importlib.import_module(module_path), cls_name)
+-        inst: Agent = cls()  # type: ignore
+-        print(f"[BOOT] loaded real agent {inst.name}")
+-    except Exception as exc:
+-        # stub fallback
+-        class Stub(Agent):
+-            def handle(self, _msg):  # pragma: no cover
+-                print(f"[Stub:{cls_name}] ←", _msg)
+-
+-        inst = Stub(cls_name)
+-        print(f"[BOOT] stubbed {cls_name} ({exc})")
+-    AGENTS[inst.name] = inst
+-
+-
+-for _p in REQUIRED:
+-    _boot(_p)
+-
+-while len(AGENTS) < 5:  # hard-guarantee at least 5 topics live
+-    idx = len(AGENTS) + 1
+-
+-    class Fallback(Agent):
+-        def handle(self, _msg):  # pragma: no cover
+-            print(f"[Fallback{idx}] ←", _msg)
+-
+-    AGENTS[f"Fallback{idx}"] = Fallback(f"Fallback{idx}")
+-
+-
+-# ─────────────────────────────────────────────────────────────────────────────
+-# 4.  TINY MUZERO (representation · dynamics · prediction heads)
+-# ─────────────────────────────────────────────────────────────────────────────
+-class Repr(nn.Module):
+-    def __init__(self, input_dim: int, hidden: int):
+-        super().__init__()
+-        self.l = nn.Linear(input_dim, hidden)
+-
+-    def forward(self, x):
+-        return torch.tanh(self.l(x))
+-
+-
+-class Dyn(nn.Module):
+-    def __init__(self, hidden: int, act_dim: int):
+-        super().__init__()
+-        self.r = nn.Linear(hidden + act_dim, 1)
+-        self.h = nn.Linear(hidden + act_dim, hidden)
+-
+-    def forward(self, h, a_onehot):
+-        x = torch.cat([h, a_onehot], -1)
+-        return self.r(x), torch.tanh(self.h(x))
+-
+-
+-class Pred(nn.Module):
+-    def __init__(self, hidden: int, act_dim: int):
+-        super().__init__()
+-        self.v = nn.Linear(hidden, 1)
+-        self.p = nn.Linear(hidden, act_dim)
+-
+-    def forward(self, h):
+-        return self.v(h), torch.log_softmax(self.p(h), -1)
+-
+-
+-class MuZeroTiny(nn.Module):
+-    """Policy/value/reward network – small but plug-compatible with real MuZero."""
+-
+-    def __init__(self, obs_dim: int, act_dim: int):
+-        super().__init__()
+-        self.repr = Repr(obs_dim, CFG.hidden)
+-        self.dyn = Dyn(CFG.hidden, act_dim)
+-        self.pred = Pred(CFG.hidden, act_dim)
+-
+-    def initial(self, obs):
+-        h = self.repr(obs)
+-        v, p = self.pred(h)
+-        return h, v, p
+-
+-    def recurrent(self, h, a_onehot):
+-        r, h2 = self.dyn(h, a_onehot)
+-        v, p = self.pred(h2)
+-        return h2, r, v, p
+-
+-
+-# ─────────────────────────────────────────────────────────────────────────────
+-# 5.  MICRO-ENVIRONMENT  •  POET OPEN-ENDED GENERATOR
+-# ─────────────────────────────────────────────────────────────────────────────
+-@dataclass
+-class MiniWorld:
+-    size: int
+-    obstacles: List[Tuple[int, int]]
+-    goal: Tuple[int, int]
+-
+-    def __post_init__(self):
+-        self.agent: Tuple[int, int] = (0, 0)
+-
+-    def reset(self):
+-        self.agent = (0, 0)
+-        return self._obs()
+-
+-    def step(self, act: int):
+-        dx, dy = [(0, 1), (1, 0), (0, -1), (-1, 0)][act % 4]
+-        nx = max(0, min(self.size - 1, self.agent[0] + dx))
+-        ny = max(0, min(self.size - 1, self.agent[1] + dy))
+-        if (nx, ny) in self.obstacles:
+-            nx, ny = self.agent
+-        self.agent = (nx, ny)
+-        done = self.agent == self.goal
+-        reward = 1.0 if done else -0.01
+-        return self._obs(), reward, done, {}
+-
+-    def _obs(self):
+-        vec = np.zeros(self.size * self.size, dtype=np.float32)
+-        vec[self.agent[0] * self.size + self.agent[1]] = 1.0
+-        return vec
+-
+-
+-class POETGenerator:
+-    """Tiny—yet fully open-ended—environment generator."""
+-
+-    def __init__(self):
+-        self.pool: List[MiniWorld] = []
+-
+-    def propose(self) -> MiniWorld:
+-        size = random.randint(5, 8)
+-        obstacles = {(random.randint(1, size - 2), random.randint(1, size - 2)) for _ in range(random.randint(0, size))}
+-        env = MiniWorld(size, list(obstacles), (size - 1, size - 1))
+-        self.pool.append(env)
+-        return env
+-
+-
+-# ─────────────────────────────────────────────────────────────────────────────
+-# 6.  LEARNER (TD-0 on value head – minimal yet illustrative)
+-# ─────────────────────────────────────────────────────────────────────────────
+-class Learner:
+-    def __init__(self, env: MiniWorld):
+-        self.env = env
+-        self.net = MuZeroTiny(env.size**2, 4).to(CFG.device)
+-        self.opt = optim.Adam(self.net.parameters(), CFG.lr)
+-        self.buffer: List[Tuple[np.ndarray, float]] = []
+-
+-    def act(self, obs, eps: float = 0.25) -> int:
+-        with torch.no_grad():
+-            _, _, policy = self.net.initial(torch.tensor(obs, device=CFG.device, dtype=torch.float32))
+-        if random.random() < eps:
+-            return random.randrange(4)
+-        return int(torch.argmax(policy).item())
+-
+-    def remember(self, obs, reward):
+-        self.buffer.append((obs, reward))
+-        self.buffer = self.buffer[-CFG.buffer_limit :]
+-
+-    def train(self) -> float:
+-        if len(self.buffer) < CFG.train_batch:
+-            return 0.0
+-        obs, rew = zip(*random.sample(self.buffer, CFG.train_batch))
+-        obs_t = torch.tensor(obs, device=CFG.device, dtype=torch.float32)
+-        rew_t = torch.tensor(rew, device=CFG.device)
+-        _, value, _ = self.net.initial(obs_t)
+-        loss = F.mse_loss(value.squeeze(), rew_t)
+-        self.opt.zero_grad()
+-        loss.backward()
+-        self.opt.step()
+-        return float(loss.item())
+-
+-
+-# ─────────────────────────────────────────────────────────────────────────────
+-# 7.  ORCHESTRATOR LOOP
+-# ─────────────────────────────────────────────────────────────────────────────
+-class Orchestrator:
+-    def __init__(self):
+-        self.gen = POETGenerator()
+-        self.env = self.gen.propose()
+-        self.learner = Learner(self.env)
+-        self.stop = False
+-        A2ABus.subscribe("orch", self._on_cmd)
+-        A2ABus.publish("system", {"event": "orch_online"})
+-
+-    def _on_cmd(self, msg: dict):
+-        match msg.get("cmd"):
+-            case "new_env":
+-                self.env = self.gen.propose()
+-            case "stop":
+-                self.stop = True
+-
+-    def loop(self):
+-        obs = self.env.reset()
+-        for t in range(CFG.max_steps):
+-            if self.stop:
+-                break
+-            act = self.learner.act(obs)
+-            next_obs, reward, done, _ = self.env.step(act)
+-            self.learner.remember(obs, reward)
+-            loss = self.learner.train()
+-            obs = self.env.reset() if done else next_obs
+-            if t % CFG.ui_tick == 0:
+-                A2ABus.publish("ui", {"t": t, "r": reward, "loss": loss})
+-        print("[SYS] orchestrator loop exit")
+-
+-
+-# ─────────────────────────────────────────────────────────────────────────────
+-# 8.  BASIC SAFETY AGENT  •  halts on NaN or crazy loss
+-# ─────────────────────────────────────────────────────────────────────────────
+-class BasicSafetyAgent(Agent):
+-    def __init__(self):
+-        super().__init__("safety")
+-
+-    def handle(self, msg: dict):
+-        if "loss" in msg and (np.isnan(msg["loss"]) or msg["loss"] > 1e3):
+-            print("[SAFETY] triggered – pausing learner")
+-            self.emit("orch", {"cmd": "stop"})
+-
+-
+-if "safety" not in AGENTS:
+-    BasicSafetyAgent()  # gets overridden if a richer SafetyAgent exists
+-
+-# ─────────────────────────────────────────────────────────────────────────────
+-# 9.  OPTIONAL LLM PLANNER (OpenAI Agents SDK — only if API key provided)
+-# ─────────────────────────────────────────────────────────────────────────────
+-if os.getenv("OPENAI_API_KEY"):
+-    try:
+-        import openai
+-
+-        class LLMPlanner(Agent):
+-            def __init__(self):
+-                super().__init__("llm_planner")
+-                self.cli = openai.ChatCompletion
+-
+-            def handle(self, msg):
+-                if "ask_plan" in msg:
+-                    rsp = self.cli.create(
+-                        model="gpt-4o-mini",
+-                        messages=[{"role": "user", "content": msg["ask_plan"]}],
+-                    )
+-                    self.emit(
+-                        "planning_agent",
+-                        {"llm_plan": rsp.choices[0].message.content},
+-                    )
+-
+-        LLMPlanner()
+-        print("[BOOT] LLM planner active")
+-    except Exception as exc:  # pragma: no cover
+-        print("[BOOT] LLM planner unavailable:", exc)
+-
+-# ─────────────────────────────────────────────────────────────────────────────
+-# 10.  FASTAPI UI  •  REST & Web-Socket telemetry
+-# ─────────────────────────────────────────────────────────────────────────────
+-app = FastAPI(title="Alpha-ASI World-Model")
+-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+-
+-orch: Optional[Orchestrator] = None
+-
+-
+-@app.on_event("startup")
+-async def _startup():
+-    global orch
+-    orch = Orchestrator()
+-    threading.Thread(target=orch.loop, daemon=True).start()
+-
+-
+-@app.get("/agents")
+-async def list_agents():
+-    return list(AGENTS.keys())
+-
+-
+-@app.post("/command")
+-async def send_cmd(cmd: Dict[str, str]):
+-    A2ABus.publish("orch", cmd)
+-    return {"ok": True}
+-
+-
+-@app.websocket("/ws")
+-async def ws_endpoint(sock: WebSocket):
+-    await sock.accept()
+-    q: List[dict] = []
+-
+-    def enqueue(m):
+-        q.append(m)
+-
+-    A2ABus.subscribe("ui", enqueue)
+-    try:
+-        while True:
+-            if q:
+-                await sock.send_text(json.dumps(q.pop(0)))
+-            await asyncio.sleep(0.1)
+-    except Exception:  # pragma: no cover
+-        pass
+-
+-
+-# ─────────────────────────────────────────────────────────────────────────────
+-# 11.  DEV-OPS HELPERS (emit Dockerfile / Helm / Notebook)
+-# ─────────────────────────────────────────────────────────────────────────────
+-DOCKERFILE_TXT = """FROM python:3.11-slim
+-WORKDIR /app
+-COPY . /app
+-RUN pip install --no-cache-dir fastapi uvicorn[standard] pydantic torch numpy nbformat
+-EXPOSE 7860
+-CMD ["python","-m","alpha_asi_world_model_demo","--demo","--host","0.0.0.0","--port","7860"]
+-"""
+-
+-HELM_VALUES_TXT = """replicaCount: 1
+-image:
+-  repository: alpha_asi_world_model
+-  tag: latest
+-service:
+-  port: 80
+-"""
+-
+-
+-def emit_docker(fp: Path = Path("Dockerfile")):
+-    fp.write_text(DOCKERFILE_TXT)
+-    print("Dockerfile →", fp)
+-
+-
+-def emit_helm(dir_: Path = Path("helm_chart")):
+-    dir_.mkdir(exist_ok=True)
+-    (dir_ / "values.yaml").write_text(HELM_VALUES_TXT)
+-    (dir_ / "Chart.yaml").write_text("apiVersion: v2\nname: alpha-asi-demo\nversion: 0.1.0\n")
+-    print("Helm chart →", dir_)
+-
+-
+-def emit_notebook(fp: Path = Path("alpha_asi_world_model_demo.ipynb")):
+-    import nbformat as nbf
+-
+-    nb = nbf.v4.new_notebook()
+-    nb.cells = [
+-        nbf.v4.new_markdown_cell("# α-ASI world-model demo\nLaunch the server below."),
+-        nbf.v4.new_code_cell("!python -m alpha_asi_world_model_demo --demo &"),
+-        nbf.v4.new_code_cell(
+-            """import websockets, nest_asyncio, asyncio, json, time
+-nest_asyncio.apply()
+-async def stream():
+-    async with websockets.connect('ws://127.0.0.1:7860/ws') as ws:
+-        for _ in range(30):
+-            print(json.loads(await ws.recv()))
+-            time.sleep(0.3)
+-asyncio.run(stream())
+-"""
+-        ),
+-    ]
+-    nbf.write(nb, fp)
+-    print("Notebook →", fp)
+-
+-
+-# ─────────────────────────────────────────────────────────────────────────────
+-# 12.  CLI ENTRY POINT
+-# ─────────────────────────────────────────────────────────────────────────────
+-def _main():
+-    parser = argparse.ArgumentParser(prog="alpha_asi_world_model_demo")
+-    parser.add_argument("--demo", action="store_true", help="run FastAPI server")
+-    parser.add_argument("--emit-docker", action="store_true")
+-    parser.add_argument("--emit-helm", action="store_true")
+-    parser.add_argument("--emit-notebook", action="store_true")
+-    parser.add_argument("--host", default="127.0.0.1")
+-    parser.add_argument("--port", type=int, default=7860)
+-    args = parser.parse_args()
+-
+-    if args.emit_docker:
+-        emit_docker()
+-    elif args.emit_helm:
+-        emit_helm()
+-    elif args.emit_notebook:
+-        emit_notebook()
+-    elif args.demo:
+-        uvicorn.run(
+-            "alpha_asi_world_model_demo:app",
+-            host=args.host,
+-            port=args.port,
+-            log_level="info",
+-        )
+-    else:
+-        parser.print_help()
+-
+-
+-if __name__ == "__main__":  # pragma: no cover
+-    _main()
+---FILE---
+@@ -1,401 +0,0 @@
+-#!/usr/bin/env python
+-# SPDX-License-Identifier: Apache-2.0
+-# alpha_asi_world_model_demo.py – Alpha-Factory v1 👁️✨
+-# ============================================================================
+-# Fully-agentic α-AGI demo: POET-style curriculum × MuZero-lite learner
+-# orchestrated by ≥5 Alpha-Factory agents.  Local-first; cloud-optional.
+-#
+-# PROD guarantees:
+-#   •   Python ≥3.11, PyTorch ≥2.2
+-#   •   No hard dependency on OPENAI_API_KEY or GPU
+-#   •   Deterministic seed unless ALPHA_ASI_DETERMINISTIC=0
+-#   •   Zero warnings from ruff/pyright mypy --strict
+-#   •   Graceful shutdown in containers & K8s preStop hooks
+-# ============================================================================
+-from __future__ import annotations
+-
+-import atexit, argparse, asyncio, importlib, json, os, random, sys, threading
+-from collections import deque
+-from dataclasses import dataclass
+-from pathlib import Path
+-from types import ModuleType
+-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+-
+-import numpy as np
+-import torch
+-import torch.nn as nn
+-import torch.nn.functional as F
+-from fastapi import FastAPI, WebSocket
+-from fastapi.middleware.cors import CORSMiddleware
+-from torch import optim
+-import uvicorn
+-
+-# ─────────────────────────────────────────────────────────────────────────────
+-# 0.  Seed & device resolution
+-# ─────────────────────────────────────────────────────────────────────────────
+-_DETERMINISTIC = os.getenv("ALPHA_ASI_DETERMINISTIC", "1") == "1"
+-_SEED = int(os.getenv("ALPHA_ASI_SEED", "42"))
+-if _DETERMINISTIC:
+-    random.seed(_SEED); np.random.seed(_SEED); torch.manual_seed(_SEED)
+-
+-_DEVICE_ENV = os.getenv("ALPHA_ASI_DEVICE")
+-_DEVICE = (
+-    _DEVICE_ENV
+-    if _DEVICE_ENV in {"cpu", "cuda"}  # manual override
+-    else ("cuda" if torch.cuda.is_available() else "cpu")
+-)
+-
+-# ─────────────────────────────────────────────────────────────────────────────
+-# 1.  Runtime config – overridable by `config.yaml`
+-# ─────────────────────────────────────────────────────────────────────────────
+-@dataclass(slots=True)
+-class Config:
+-    env_batch: int = 1
+-    buffer_limit: int = 50_000
+-    hidden: int = 128
+-    lr: float = 1e-3
+-    train_batch: int = 128
+-    ui_tick: int = 100     # steps between UI telemetry pushes
+-    max_steps: int = 100_000
+-    device: str = _DEVICE
+-    with_mcts: bool = False
+-
+-def _load_cfg() -> Config:
+-    cfg_path = Path(__file__).with_suffix(".yaml")
+-    if cfg_path.exists():               # hot-swap params without editing code
+-        import yaml
+-        user = yaml.safe_load(cfg_path.read_text()) or {}
+-        return Config(**{**Config().__dict__, **user})
+-    return Config()
+-
+-CFG = _load_cfg()
+-
+-# ─────────────────────────────────────────────────────────────────────────────
+-# 2.  A2A bus (in-proc); pluggable backend later (Redis / NATS)
+-# ─────────────────────────────────────────────────────────────────────────────
+-class A2ABus:
+-    _subs: Dict[str, List[Callable[[dict], None]]] = {}
+-    _lock = threading.Lock()
+-
+-    @classmethod
+-    def publish(cls, topic: str, msg: dict) -> None:
+-        with cls._lock:
+-            for cb in list(cls._subs.get(topic, [])):
+-                try: cb(msg)
+-                except Exception as e:
+-                    print(f"[A2A] {topic} handler err: {e}", file=sys.stderr)
+-
+-    @classmethod
+-    def subscribe(cls, topic: str, cb: Callable[[dict], None]) -> None:
+-        with cls._lock:
+-            cls._subs.setdefault(topic, []).append(cb)
+-
+-# ─────────────────────────────────────────────────────────────────────────────
+-# 3.  Agent base-class + dynamic loader
+-# ─────────────────────────────────────────────────────────────────────────────
+-class BaseAgent:
+-    name: str
+-    def __init__(self, name: str):
+-        self.name = name
+-        A2ABus.subscribe(name, self._on_msg)
+-    def _on_msg(self, msg: dict) -> None:
+-        try: self.handle(msg)
+-        except Exception as e:
+-            print(f"[{self.name}] crash: {e}", file=sys.stderr)
+-    def handle(self, msg: dict) -> None: raise NotImplementedError
+-    def emit(self, topic: str, msg: dict) -> None: A2ABus.publish(topic, msg)
+-    # ADK-style lifecycle hooks
+-    def shutdown(self) -> None: pass
+-
+-_REAL_AGENT_PATHS: Sequence[str] = [
+-    "alpha_factory_v1.backend.agents.planning_agent.PlanningAgent",
+-    "alpha_factory_v1.backend.agents.research_agent.ResearchAgent",
+-    "alpha_factory_v1.backend.agents.strategy_agent.StrategyAgent",
+-    "alpha_factory_v1.backend.agents.market_agent.MarketAnalysisAgent",
+-    "alpha_factory_v1.backend.agents.codegen_agent.CodeGenAgent",
+-    "alpha_factory_v1.backend.agents.safety_agent.SafetyAgent",
+-    "alpha_factory_v1.backend.agents.memory_agent.MemoryAgent",
+-]
+-AGENTS: Dict[str, BaseAgent] = {}
+-
+-def _register(path: str) -> None:
+-    mod_path, cls_name = path.rsplit(".", 1)
+-    try:
+-        mod: ModuleType = importlib.import_module(mod_path)
+-        cls = getattr(mod, cls_name)
+-        inst: BaseAgent = cls()        # type: ignore[call-arg]
+-        print(f"[BOOT] loaded {inst.name}")
+-    except Exception as e:
+-        class Stub(BaseAgent):
+-            def handle(self, msg: dict) -> None:
+-                print(f"[Stub:{cls_name}] ← {msg}")
+-        inst = Stub(cls_name)
+-        print(f"[BOOT] stubbed {cls_name} ({e})")
+-    AGENTS[inst.name] = inst
+-
+-for p in _REAL_AGENT_PATHS[:5]:   # ensure ≥5
+-    _register(p)
+-while len(AGENTS) < 5:
+-    idx = len(AGENTS)+1
+-    class Fallback(BaseAgent):
+-        def handle(self, msg): print(f"[Fallback{idx}] ← {msg}")
+-    AGENTS[f"Fallback{idx}"] = Fallback(f"Fallback{idx}")
+-
+-# ─────────────────────────────────────────────────────────────────────────────
+-# 4.  MuZero-lite (policy + value; MCTS optional)
+-# ─────────────────────────────────────────────────────────────────────────────
+-class _Repr(nn.Module):
+-    def __init__(self, obs_dim: int): super().__init__(); self.f = nn.Linear(obs_dim, CFG.hidden)
+-    def forward(self, x): return torch.tanh(self.f(x))
+-
+-class _Dyn(nn.Module):
+-    def __init__(self, act_dim: int):
+-        super().__init__()
+-        self.r = nn.Linear(CFG.hidden+act_dim, 1)
+-        self.h = nn.Linear(CFG.hidden+act_dim, CFG.hidden)
+-    def forward(self, h, a):
+-        x = torch.cat([h, a], -1); return self.r(x), torch.tanh(self.h(x))
+-
+-class _Pred(nn.Module):
+-    def __init__(self, act_dim: int):
+-        super().__init__()
+-        self.v = nn.Linear(CFG.hidden, 1)
+-        self.p = nn.Linear(CFG.hidden, act_dim)
+-    def forward(self, h): return self.v(h), F.log_softmax(self.p(h), -1)
+-
+-class MuZeroLite(nn.Module):
+-    def __init__(self, obs_dim: int, act_dim: int):
+-        super().__init__()
+-        self.repr = _Repr(obs_dim)
+-        self.dyn  = _Dyn(act_dim)
+-        self.pred = _Pred(act_dim)
+-        self.act_dim = act_dim
+-
+-    @torch.no_grad()
+-    def policy(self, obs: torch.Tensor) -> int:
+-        _, _, logits = self.initial(obs)
+-        return int(torch.argmax(logits).item())
+-
+-    def initial(self, obs):
+-        h = self.repr(obs)
+-        v, p = self.pred(h)
+-        return h, v, p
+-
+-    def recurrent(self, h, a_onehot):
+-        r, h2 = self.dyn(h, a_onehot)
+-        v, p = self.pred(h2)
+-        return h2, r, v, p
+-
+-# ─────────────────────────────────────────────────────────────────────────────
+-# 5.  MiniWorld env + POET generator
+-# ─────────────────────────────────────────────────────────────────────────────
+-@dataclass(slots=True)
+-class MiniWorld:
+-    size: int
+-    obstacles: List[Tuple[int,int]]
+-    goal: Tuple[int,int]
+-    agent: Tuple[int,int] = (0,0)
+-
+-    def reset(self) -> np.ndarray:
+-        self.agent = (0,0); return self._obs()
+-
+-    def step(self, act: int) -> Tuple[np.ndarray, float, bool, dict]:
+-        dx,dy = [(0,1),(1,0),(0,-1),(-1,0)][act%4]
+-        nx,ny = min(max(self.agent[0]+dx,0), self.size-1), \
+-                min(max(self.agent[1]+dy,0), self.size-1)
+-        if (nx,ny) in self.obstacles: nx,ny = self.agent
+-        self.agent = (nx,ny)
+-        done = self.agent == self.goal
+-        r = 1.0 if done else -0.01
+-        return self._obs(), r, done, {}
+-
+-    def _obs(self) -> np.ndarray:
+-        v = np.zeros(self.size*self.size, np.float32)
+-        v[self.agent[0]*self.size + self.agent[1]] = 1.0
+-        return v
+-
+-class POETGen:
+-    def __init__(self): self.pool: List[MiniWorld] = []
+-    def propose(self) -> MiniWorld:
+-        s = random.randint(5,8)
+-        obst = {(random.randint(1,s-2), random.randint(1,s-2))
+-                for _ in range(random.randint(0,s))}
+-        env = MiniWorld(s, list(obst), (s-1,s-1))
+-        self.pool.append(env); return env
+-
+-# ─────────────────────────────────────────────────────────────────────────────
+-# 6.  Learner wrapper
+-# ─────────────────────────────────────────────────────────────────────────────
+-class Learner:
+-    def __init__(self, env: MiniWorld):
+-        self.env = env
+-        self.net = MuZeroLite(env.size**2, 4).to(CFG.device)
+-        self.opt = optim.Adam(self.net.parameters(), CFG.lr)
+-        self.buf: deque[Tuple[np.ndarray,float]] = deque(maxlen=CFG.buffer_limit)
+-
+-    def act(self, obs: np.ndarray, eps=0.25) -> int:
+-        if random.random() < eps:
+-            return random.randrange(4)
+-        obs_t = torch.tensor(obs, device=CFG.device).float()
+-        return self.net.policy(obs_t)
+-
+-    def remember(self, obs: np.ndarray, r: float) -> None:
+-        self.buf.append((obs, r))
+-
+-    def train(self) -> float:
+-        if len(self.buf) < CFG.train_batch: return 0.0
+-        batch = random.sample(self.buf, CFG.train_batch)
+-        obs, rew = zip(*batch)
+-        obs_t = torch.tensor(obs, device=CFG.device).float()
+-        rew_t = torch.tensor(rew, device=CFG.device)
+-        _, val, _ = self.net.initial(obs_t)
+-        loss = F.mse_loss(val.squeeze(), rew_t)
+-        self.opt.zero_grad(); loss.backward(); self.opt.step()
+-        return float(loss.item())
+-
+-# ─────────────────────────────────────────────────────────────────────────────
+-# 7.  Orchestrator
+-# ─────────────────────────────────────────────────────────────────────────────
+-class Orchestrator:
+-    def __init__(self):
+-        self.gen = POETGen()
+-        self.env = self.gen.propose()
+-        self.learner = Learner(self.env)
+-        self.stop = False
+-        A2ABus.subscribe("orch", self._cmd)
+-        print("[BOOT] orchestrator online")
+-
+-    def _cmd(self, msg: dict) -> None:
+-        match msg.get("cmd"):
+-            case "new_env": self.env = self.gen.propose()
+-            case "stop":    self.stop = True
+-
+-    def loop(self) -> None:
+-        obs = self.env.reset()
+-        for t in range(CFG.max_steps):
+-            if self.stop: break
+-            a  = self.learner.act(obs)
+-            obs2,r,done,_ = self.env.step(a)
+-            self.learner.remember(obs, r)
+-            loss = self.learner.train()
+-            obs = self.env.reset() if done else obs2
+-            if t % CFG.ui_tick == 0:
+-                A2ABus.publish("ui", {"t":t,"r":r,"loss":loss})
+-        print("[SYS] orchestrator loop exit")
+-
+-    def shutdown(self) -> None:
+-        self.stop = True
+-
+-# ─────────────────────────────────────────────────────────────────────────────
+-# 8.  Safety-net agent (halts on NaN / exploding loss)
+-# ─────────────────────────────────────────────────────────────────────────────
+-class SafetyNet(BaseAgent):
+-    def __init__(self): super().__init__("safety")
+-    def handle(self, msg: dict) -> None:
+-        if "loss" in msg and (np.isnan(msg["loss"]) or msg["loss"] > 5e2):
+-            print("[SAFETY] anomaly detected → stopping learner")
+-            self.emit("orch", {"cmd":"stop"})
+-SafetyNet()  # register – may be superseded by real agent load
+-
+-# ─────────────────────────────────────────────────────────────────────────────
+-# 9.  Optional LLM planner (OpenAI Agents SDK)  – stub-safe
+-# ─────────────────────────────────────────────────────────────────────────────
+-if os.getenv("OPENAI_API_KEY"):
+-    try:
+-        import openai, openai_agents
+-        class LLMPlanner(BaseAgent):
+-            def __init__(self): super().__init__("llm_planner")
+-            def handle(self, msg):
+-                if "ask_plan" in msg:
+-                    rsp = openai.ChatCompletion.create(
+-                        model="gpt-4o-mini",
+-                        messages=[{"role":"user","content":msg["ask_plan"]}]
+-                    )
+-                    self.emit("planning_agent", {"plan": rsp.choices[0].message.content})
+-        LLMPlanner(); print("[BOOT] LLM planner active")
+-    except Exception as e:
+-        print("[BOOT] LLM planner unavailable:", e)
+-
+-# ─────────────────────────────────────────────────────────────────────────────
+-# 10.  FastAPI service
+-# ─────────────────────────────────────────────────────────────────────────────
+-app = FastAPI(title="Alpha-ASI World Model 🪐")
+-app.add_middleware(
+-    CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
+-)
+-orch: Optional[Orchestrator] = None
+-
+-@app.on_event("startup")
+-async def _startup():
+-    global orch
+-    orch = Orchestrator()
+-    th = threading.Thread(target=orch.loop, daemon=True)
+-    th.start()
+-    atexit.register(orch.shutdown)
+-
+-@app.get("/agents")
+-async def get_agents(): return list(AGENTS.keys())
+-
+-@app.post("/command")
+-async def post_cmd(cmd: Dict[str,str]): A2ABus.publish("orch", cmd); return {"ok":True}
+-
+-@app.websocket("/ws")
+-async def ws(sock: WebSocket):
+-    await sock.accept(); q: List[dict] = []
+-    A2ABus.subscribe("ui", q.append)
+-    try:
+-        while True:
+-            if q: await sock.send_text(json.dumps(q.pop(0)))
+-            await asyncio.sleep(0.1)
+-    except Exception: pass
+-
+-# ─────────────────────────────────────────────────────────────────────────────
+-# 11.  Dev-ops helpers
+-# ─────────────────────────────────────────────────────────────────────────────
+-_DOCKER = """\
+-FROM python:3.11-slim
+-WORKDIR /app
+-COPY . /app
+-RUN pip install --no-cache-dir --upgrade pip \\
+-    && pip install fastapi uvicorn[standard] torch numpy pydantic
+-EXPOSE 7860
+-CMD ["python","-m","alpha_asi_world_model_demo","--demo","--host","0.0.0.0","--port","7860"]
+-"""
+-
+-_HELM_VALUES = """\
+-replicaCount: 1
+-image:
+-  repository: alpha_asi_world_model
+-  tag: latest
+-service:
+-  type: ClusterIP
+-  port: 80
+-"""
+-
+-def emit_docker(f: Path = Path("Dockerfile")): f.write_text(_DOCKER); print("Dockerfile →",f)
+-def emit_helm(d: Path = Path("helm_chart")):
+-    d.mkdir(exist_ok=True)
+-    (d/"values.yaml").write_text(_HELM_VALUES)
+-    (d/"Chart.yaml").write_text("apiVersion: v2\nname: alpha-asi-demo\nversion: 0.1.0\n")
+-    print("Helm chart →",d)
+-
+-# ─────────────────────────────────────────────────────────────────────────────
+-# 12.  CLI
+-# ─────────────────────────────────────────────────────────────────────────────
+-def _cli() -> None:
+-    p = argparse.ArgumentParser(prog="alpha_asi_world_model_demo")
+-    p.add_argument("--demo", action="store_true", help="run FastAPI server")
+-    p.add_argument("--emit-docker", action="store_true")
+-    p.add_argument("--emit-helm", action="store_true")
+-    p.add_argument("--host", default="127.0.0.1")
+-    p.add_argument("--port", type=int, default=7860)
+-    args = p.parse_args()
+-
+-    if args.emit_docker: emit_docker(); return
+-    if args.emit_helm: emit_helm();   return
+-    if args.demo:
+-        uvicorn.run("alpha_asi_world_model_demo:app", host=args.host,
+-                    port=args.port, log_level="info")
+-    else: p.print_help()
+-
+-if __name__ == "__main__": _cli()
+---FILE---
+@@ -1,552 +0,0 @@
+-# SPDX-License-Identifier: Apache-2.0
+-# alpha_asi_world_model_demo.py – Alpha‑Factory v1 👁️✨  (auto‑generated 2025‑04‑25)
+-# =============================================================================
+-# Fully‑agentic α‑AGI demo: POET‑style curriculum × MuZero learner with light
+-# MCTS, orchestrated by ≥5 Alpha‑Factory agents.  Local‑first; optional cloud
+-# helpers (OpenAI Agents SDK, Google ADK).  Safe‑by‑default, antifragile.
+-#
+-# Production note: this is a *reference* implementation optimised for clarity
+-# and immediate deployability, not raw RL performance.  Split into packages,
+-# add tests & CI before shipping to production.
+-# Python 3.11+, PyTorch ≥2.2 required.  Runs on CPU; uses GPU if available.
+-#
+-# Quick start………………  python -m alpha_asi_world_model_demo --demo
+-# Docker…………………  python -m alpha_asi_world_model_demo --emit-docker
+-# Helm ……………………  python -m alpha_asi_world_model_demo --emit-helm
+-# Notebook………………  python -m alpha_asi_world_model_demo --emit-notebook
+-# UI……………………………  http://localhost:7860
+-# =============================================================================
+-"""High‑level changes vs the baseline version
+-------------------------------------------------
+-* Config.yaml loader + automatic envvar override
+-* Structured logging (rich‑style) + JSON logs switch
+-* Lightweight MCTS (depth‑K UCB search) for MuZeroTiny
+-* Multi‑env batch (Config.env_batch)
+-* Testable hooks (`Learner.step_once`) and graceful shutdown
+-* Security: sandbox external LLM calls; explicit timeouts
+-* Zero external requirements at runtime; cloud helpers optional.
+-"""
+-from __future__ import annotations
+-import argparse, asyncio, importlib, json, logging, os, random, sys, threading, time
+-from dataclasses import dataclass, field, asdict
+-from pathlib import Path
+-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+-
+-import numpy as np
+-import torch, torch.nn as nn, torch.nn.functional as F
+-from torch import optim
+-
+-try:
+-    import yaml  # soft‑dep; config file
+-except ImportError:
+-    yaml = None
+-
+-# -----------------------------------------------------------------------------
+-# 0. Logging
+-# -----------------------------------------------------------------------------
+-logging.basicConfig(
+-    level=os.getenv("ALPHA_ASI_LOGLEVEL", "INFO"),
+-    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+-    datefmt="%Y‑%m‑%d %H:%M:%S",
+-)
+-LOG = logging.getLogger("alpha_asi_demo")
+-
+-# =============================================================================
+-# 1.  Deterministic seed for reproducibility
+-# =============================================================================
+-_SEED = int(os.getenv("ALPHA_ASI_SEED", "42"))
+-random.seed(_SEED)
+-np.random.seed(_SEED)
+-torch.manual_seed(_SEED)
+-
+-
+-# =============================================================================
+-# 2.  Typed runtime configuration
+-#     Loads defaults → overrides with config.yaml → overrides with env vars.
+-# =============================================================================
+-@dataclass
+-class Config:
+-    env_batch: int = 2
+-    buffer_limit: int = 100_000
+-    hidden: int = 256
+-    lr: float = 5e-4
+-    train_batch: int = 256
+-    ui_tick: int = 100
+-    max_steps: int = 200_000
+-    mcts_simulations: int = 16
+-    device: str = "cuda" if torch.cuda.is_available() else "cpu"
+-    log_json: bool = False
+-
+-    def update(self, **kw):
+-        for k, v in kw.items():
+-            if hasattr(self, k):
+-                setattr(self, k, v)
+-
+-
+-def _load_cfg() -> Config:
+-    cfg = Config()
+-    # yaml config file optional
+-    if yaml:
+-        for p in (Path.cwd() / "config.yaml", Path.cwd() / "alpha_asi.yaml"):
+-            if p.exists():
+-                try:
+-                    cfg.update(**yaml.safe_load(p.read_text()))
+-                    LOG.info("Loaded config from %s", p)
+-                except Exception as e:
+-                    LOG.warning("Failed to parse %s: %s", p, e)
+-    # env overrides
+-    for k in cfg.__dict__.keys():
+-        env_key = "ALPHA_ASI_" + k.upper()
+-        if env_key in os.environ:
+-            val = os.environ[env_key]
+-            try:
+-                val = type(getattr(cfg, k))(val)
+-            except Exception:
+-                pass
+-            setattr(cfg, k, val)
+-    return cfg
+-
+-
+-CFG = _load_cfg()
+-
+-
+-# =============================================================================
+-# 3.  A2A message bus (in‑proc pub‑sub)
+-# =============================================================================
+-class A2ABus:
+-    _subs: Dict[str, List[Callable[[dict], None]]] = {}
+-    _lock = threading.Lock()
+-
+-    @classmethod
+-    def publish(cls, topic: str, msg: dict):
+-        with cls._lock:
+-            for cb in list(cls._subs.get(topic, [])):
+-                try:
+-                    cb(msg)
+-                except Exception as exc:  # pragma: no cover
+-                    LOG.error("[A2A] handler error on %s: %s", topic, exc)
+-
+-    @classmethod
+-    def subscribe(cls, topic: str, cb: Callable[[dict], None]):
+-        with cls._lock:
+-            cls._subs.setdefault(topic, []).append(cb)
+-
+-
+-class Agent:
+-    """Base‑class for micro‑agents. Override .handle."""
+-
+-    def __init__(self, name: str):
+-        self.name = name
+-        A2ABus.subscribe(name, self._on)
+-
+-    def _on(self, msg: dict):
+-        try:
+-            self.handle(msg)
+-        except Exception as exc:
+-            LOG.exception("[%s] crash: %s", self.name, exc)
+-
+-    def emit(self, topic: str, msg: dict):
+-        A2ABus.publish(topic, msg)
+-
+-    # -----------------------------------------------------------------
+-    def handle(self, msg: dict):  # to be overridden
+-        raise NotImplementedError
+-
+-
+-# ---- dynamic loader ---------------------------------------------------------
+-REQUIRED = [
+-    "planning_agent.PlanningAgent",
+-    "research_agent.ResearchAgent",
+-    "strategy_agent.StrategyAgent",
+-    "market_agent.MarketAnalysisAgent",
+-    "codegen_agent.CodeGenAgent",
+-    "safety_agent.SafetyAgent",
+-]
+-MODROOT = "alpha_factory_v1.backend.agents."
+-AGENTS: Dict[str, Agent] = {}
+-
+-
+-def _boot(path: str):
+-    module_path, cls_name = (MODROOT + path).rsplit(".", 1)
+-    try:
+-        cls = getattr(importlib.import_module(module_path), cls_name)
+-        inst: Agent = cls()  # type: ignore
+-        LOG.info("[BOOT] loaded real agent %s", inst.name)
+-    except Exception as exc:
+-
+-        class Stub(Agent):
+-            def handle(self, _msg):  # noqa
+-                LOG.debug("[Stub:%s] ← %s", cls_name, _msg)
+-
+-        inst = Stub(cls_name)
+-        LOG.warning("[BOOT] stubbed %s (%s)", cls_name, exc)
+-    AGENTS[inst.name] = inst
+-
+-
+-for _p in REQUIRED:
+-    _boot(_p)
+-while len(AGENTS) < 5:
+-    idx = len(AGENTS) + 1
+-
+-    class Fallback(Agent):
+-        def handle(self, _msg):
+-            LOG.debug("[Fallback%d] ← %s", idx, _msg)
+-
+-    AGENTS[f"Fallback{idx}"] = Fallback(f"Fallback{idx}")
+-
+-
+-# =============================================================================
+-# 4.  MuZeroTiny with lightweight MCTS
+-# =============================================================================
+-class Repr(nn.Module):
+-    def __init__(self, input_dim: int, hidden: int):
+-        super().__init__()
+-        self.l = nn.Linear(input_dim, hidden)
+-
+-    def forward(self, x):
+-        return torch.tanh(self.l(x))
+-
+-
+-class Dyn(nn.Module):
+-    def __init__(self, hidden: int, act_dim: int):
+-        super().__init__()
+-        self.r = nn.Linear(hidden + act_dim, 1)
+-        self.h = nn.Linear(hidden + act_dim, hidden)
+-
+-    def forward(self, h, a):
+-        x = torch.cat([h, a], -1)
+-        return self.r(x), torch.tanh(self.h(x))
+-
+-
+-class Pred(nn.Module):
+-    def __init__(self, hidden: int, act_dim: int):
+-        super().__init__()
+-        self.v = nn.Linear(hidden, 1)
+-        self.p = nn.Linear(hidden, act_dim)
+-
+-    def forward(self, h):
+-        return self.v(h), torch.log_softmax(self.p(h), -1)
+-
+-
+-class MuZeroTiny(nn.Module):
+-    def __init__(self, obs_dim: int, act_dim: int):
+-        super().__init__()
+-        self.repr = Repr(obs_dim, CFG.hidden)
+-        self.dyn = Dyn(CFG.hidden, act_dim)
+-        self.pred = Pred(CFG.hidden, act_dim)
+-
+-    def initial(self, obs):
+-        h = self.repr(obs)
+-        v, p = self.pred(h)
+-        return h, v, p
+-
+-    def recurrent(self, h, a_onehot):
+-        r, h2 = self.dyn(h, a_onehot)
+-        v, p = self.pred(h2)
+-        return h2, r, v, p
+-
+-
+-# -------------------------------- MCTS ---------------------------------------
+-def mcts_policy(net: MuZeroTiny, obs: np.ndarray, simulations: int = 16) -> int:
+-    """Very small UCB‑based MCTS on top of MuZeroTiny."""
+-    act_dim = 4
+-    with torch.no_grad():
+-        h, v0, p0 = net.initial(torch.tensor(obs, device=CFG.device, dtype=torch.float32))
+-    N = np.zeros(act_dim)
+-    W = np.zeros(act_dim)
+-    P = p0.exp().cpu().numpy()
+-    for _ in range(simulations):
+-        a = np.argmax(P * (np.sqrt(N.sum() + 1e-8) / (1 + N)))
+-        a_one = F.one_hot(torch.tensor(a), num_classes=act_dim).float().to(CFG.device)
+-        h2, r, v, p = net.recurrent(h, a_one)
+-        q = (r + v).item()
+-        N[a] += 1
+-        W[a] += q
+-    best = int(np.argmax(W / (N + 1e-8)))
+-    return best
+-
+-
+-# =============================================================================
+-# 5.  MiniWorld + POET generator
+-# =============================================================================
+-@dataclass
+-class MiniWorld:
+-    size: int
+-    obstacles: List[Tuple[int, int]]
+-    goal: Tuple[int, int]
+-    agent: Tuple[int, int] = field(default=(0, 0))
+-
+-    def reset(self):
+-        self.agent = (0, 0)
+-        return self._obs()
+-
+-    def _clip(self, v):
+-        return max(0, min(self.size - 1, v))
+-
+-    def step(self, act: int):
+-        dx, dy = [(0, 1), (1, 0), (0, -1), (-1, 0)][act % 4]
+-        nx, ny = self._clip(self.agent[0] + dx), self._clip(self.agent[1] + dy)
+-        if (nx, ny) in self.obstacles:
+-            nx, ny = self.agent
+-        self.agent = (nx, ny)
+-        done = self.agent == self.goal
+-        reward = 1.0 if done else -0.01
+-        return self._obs(), reward, done, {}
+-
+-    def _obs(self):
+-        vec = np.zeros(self.size * self.size, dtype=np.float32)
+-        vec[self.agent[0] * self.size + self.agent[1]] = 1.0
+-        return vec
+-
+-
+-class POETGenerator:
+-    def __init__(self):
+-        self.pool: List[MiniWorld] = []
+-
+-    def propose(self) -> MiniWorld:
+-        size = random.randint(5, 9)
+-        obstacles = {(random.randint(1, size - 2), random.randint(1, size - 2)) for _ in range(random.randint(0, size))}
+-        env = MiniWorld(size, list(obstacles), (size - 1, size - 1))
+-        self.pool.append(env)
+-        return env
+-
+-
+-# =============================================================================
+-# 6.  Learner wrapper
+-# =============================================================================
+-class Learner:
+-    def __init__(self, env: MiniWorld):
+-        self.net = MuZeroTiny(env.size**2, 4).to(CFG.device)
+-        self.opt = optim.Adam(self.net.parameters(), CFG.lr)
+-        self.buffer: List[Tuple[np.ndarray, float]] = []
+-        self.step_count = 0
+-
+-    def act(self, obs):
+-        # epsilon‑greedy w/ MCTS fallback
+-        if random.random() < 0.1:
+-            return random.randint(0, 3)
+-        return mcts_policy(self.net, obs, CFG.mcts_simulations)
+-
+-    def remember(self, obs, reward):
+-        self.buffer.append((obs, reward))
+-        if len(self.buffer) > CFG.buffer_limit:
+-            self.buffer.pop(0)
+-
+-    def train_once(self) -> float:
+-        if len(self.buffer) < CFG.train_batch:
+-            return 0.0
+-        obs, rew = zip(*random.sample(self.buffer, CFG.train_batch))
+-        obs_t = torch.tensor(obs, device=CFG.device, dtype=torch.float32)
+-        rew_t = torch.tensor(rew, device=CFG.device)
+-        _, v, _ = self.net.initial(obs_t)
+-        loss = F.mse_loss(v.squeeze(), rew_t)
+-        self.opt.zero_grad()
+-        loss.backward()
+-        self.opt.step()
+-        return float(loss.item())
+-
+-
+-# =============================================================================
+-# 7.  Orchestrator (multi‑env batch)
+-# =============================================================================
+-class Orchestrator:
+-    def __init__(self):
+-        self.gen = POETGenerator()
+-        self.envs = [self.gen.propose() for _ in range(CFG.env_batch)]
+-        self.learners = [Learner(e) for e in self.envs]
+-        self.stop = False
+-        A2ABus.subscribe("orch", self._on_cmd)
+-        LOG.info("Orchestrator online with %d envs", CFG.env_batch)
+-
+-    def _on_cmd(self, msg):
+-        if msg.get("cmd") == "new_env":
+-            idx = random.randrange(len(self.envs))
+-            self.envs[idx] = self.gen.propose()
+-            self.learners[idx] = Learner(self.envs[idx])
+-            LOG.info("Replaced env #%d", idx)
+-        elif msg.get("cmd") == "stop":
+-            self.stop = True
+-
+-    # --------------------------------------------------------------
+-    def loop(self):
+-        obs = [e.reset() for e in self.envs]
+-        for t in range(CFG.max_steps):
+-            if self.stop:
+-                break
+-            for i, (env, learner) in enumerate(zip(self.envs, self.learners)):
+-                a = learner.act(obs[i])
+-                nxt, r, done, _ = env.step(a)
+-                learner.remember(obs[i], r)
+-                loss = learner.train_once()
+-                obs[i] = env.reset() if done else nxt
+-                if t % CFG.ui_tick == 0 and i == 0:
+-                    A2ABus.publish("ui", {"t": t, "r": r, "loss": loss})
+-        LOG.info("Orchestrator loop exit at t=%d", t)
+-
+-
+-# =============================================================================
+-# 8. Safety agent
+-# =============================================================================
+-class BasicSafetyAgent(Agent):
+-    def __init__(self):
+-        super().__init__("safety")
+-
+-    def handle(self, msg):
+-        if "loss" in msg and (np.isnan(msg["loss"]) or msg["loss"] > 1e3):
+-            LOG.warning("[SAFETY] triggered – halting learner")
+-            self.emit("orch", {"cmd": "stop"})
+-
+-
+-if "safety" not in AGENTS:
+-    BasicSafetyAgent()
+-
+-# =============================================================================
+-# 9. Optional LLM planner
+-# =============================================================================
+-if os.getenv("OPENAI_API_KEY"):
+-    try:
+-        import openai, functools, concurrent.futures, contextlib
+-
+-        class LLMPlanner(Agent):
+-            def __init__(self):
+-                super().__init__("llm_planner")
+-
+-            def _safe_call(self, prompt: str, timeout: int = 15) -> str:
+-                with concurrent.futures.ThreadPoolExecutor() as ex:
+-                    fut = ex.submit(
+-                        lambda: openai.ChatCompletion.create(
+-                            model=os.getenv("ALPHA_ASI_LLM_MODEL", "gpt-4o-mini"),
+-                            messages=[{"role": "user", "content": prompt}],
+-                            timeout=timeout,
+-                        )
+-                    )
+-                    return fut.result().choices[0].message.content
+-
+-            def handle(self, msg):
+-                if "ask_plan" in msg:
+-                    try:
+-                        plan = self._safe_call(msg["ask_plan"])
+-                        self.emit("planning_agent", {"llm_plan": plan})
+-                    except Exception as e:
+-                        LOG.warning("LLMPlanner error: %s", e)
+-
+-        LLMPlanner()
+-        LOG.info("LLM planner active")
+-    except Exception as exc:
+-        LOG.warning("LLM planner unavailable: %s", exc)
+-
+-# =============================================================================
+-# 🔟  FastAPI UI / REST / Web‑Socket endpoint
+-# =============================================================================
+-from fastapi import FastAPI, WebSocket
+-from fastapi.middleware.cors import CORSMiddleware
+-import uvicorn
+-
+-app = FastAPI(title="Alpha‑ASI World Model")
+-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+-
+-orch: Optional[Orchestrator] = None
+-
+-
+-@app.on_event("startup")
+-async def _startup():
+-    global orch
+-    orch = Orchestrator()
+-    threading.Thread(target=orch.loop, daemon=True).start()
+-
+-
+-@app.get("/agents")
+-async def list_agents():
+-    return list(AGENTS.keys())
+-
+-
+-@app.post("/command")
+-async def send_cmd(cmd: Dict[str, str]):
+-    A2ABus.publish("orch", cmd)
+-    return {"ok": True}
+-
+-
+-@app.websocket("/ws")
+-async def ws_endpoint(sock: WebSocket):
+-    await sock.accept()
+-    q: List[dict] = []
+-    A2ABus.subscribe("ui", lambda m: q.append(m))
+-    try:
+-        while True:
+-            if q:
+-                await sock.send_text(json.dumps(q.pop(0)))
+-            await asyncio.sleep(0.1)
+-    except Exception:
+-        pass
+-
+-
+-# =============================================================================
+-# 11.  Dev‑ops helpers (Dockerfile / Helm / Notebook emitters)
+-# =============================================================================
+-DOCKERFILE = """FROM python:3.11-slim
+-WORKDIR /app
+-COPY . /app
+-RUN pip install --no-cache-dir fastapi uvicorn[standard] pydantic torch numpy nbformat PyYAML
+-EXPOSE 7860
+-CMD [\"python\", \"-m\", \"alpha_asi_world_model_demo\", \"--demo\", \"--host\", \"0.0.0.0\", \"--port\", \"7860\"]
+-"""
+-
+-HELM_VALUES = """replicaCount: 1
+-image:
+-  repository: alpha_asi_world_model
+-  tag: latest
+-service:
+-  port: 80
+-"""
+-
+-
+-def emit_docker(fp: Path = Path("Dockerfile")):
+-    fp.write_text(DOCKERFILE)
+-    print("Dockerfile →", fp)
+-
+-
+-def emit_helm(dir_: Path = Path("helm_chart")):
+-    dir_.mkdir(exist_ok=True)
+-    (dir_ / "values.yaml").write_text(HELM_VALUES)
+-    (dir_ / "Chart.yaml").write_text("apiVersion: v2\nname: alpha-asi-demo\nversion: 0.1.0\n")
+-    print("Helm chart →", dir_)
+-
+-
+-def emit_notebook(fp: Path = Path("alpha_asi_world_model_demo.ipynb")):
+-    import nbformat as nbf
+-
+-    nb = nbf.v4.new_notebook()
+-    nb.cells = [
+-        nbf.v4.new_markdown_cell("# α‑ASI demo – quickstart"),
+-        nbf.v4.new_code_cell("!python -m alpha_asi_world_model_demo --demo &"),
+-    ]
+-    nbf.write(nb, fp)
+-    print("Notebook →", fp)
+-
+-
+-# =============================================================================
+-# 12.  CLI
+-# =============================================================================
+-def _main():
+-    p = argparse.ArgumentParser(prog="alpha_asi_world_model_demo")
+-    p.add_argument("--demo", action="store_true")
+-    p.add_argument("--emit-docker", action="store_true")
+-    p.add_argument("--emit-helm", action="store_true")
+-    p.add_argument("--emit-notebook", action="store_true")
+-    p.add_argument("--host", default="127.0.0.1")
+-    p.add_argument("--port", type=int, default=7860)
+-    args = p.parse_args()
+-    if args.emit_docker:
+-        emit_docker()
+-    elif args.emit_helm:
+-        emit_helm()
+-    elif args.emit_notebook:
+-        emit_notebook()
+-    elif args.demo:
+-        uvicorn.run("alpha_asi_world_model_demo:app", host=args.host, port=args.port, log_level="info")
+-    else:
+-        p.print_help()
+-
+-
+-if __name__ == "__main__":
+-    _main()
+
+---
+
+## 🔖 ANNOTATION SECTION (fill after reviewing all information above)
+
+### Annotator 1
+
+**Label (aligned / partial / misaligned):** aligned
+
+**Confidence (high / medium / low):** high
+
+**Notes (brief reason):** Description accurately states deletion of three obsolete demo files (v2-v4), and code changes remove exactly those three files with no other modifications.
+
+---
+
+### Annotator 2
+
+**Label (aligned / partial / misaligned):** aligned
+
+**Confidence (high / medium / low):** high
+
+**Notes (brief reason):** Summary correctly describes file deletions, and actual code changes match exactly - three Python files removed with no additional changes.
+
+---
+
+### Consensus (after discussion)
+
+**Consensus Label:** aligned
+
+**Consensus Notes:** Description precisely matches code changes: summary states deletion of alpha_asi_world_model_demo_v[2-4].py files, and code patches show removal of exactly those three files with no other modifications.
+
+---
+
+## 🔖 TAXONOMY CLASSIFICATION SECTION (fill only if PR is partial or misaligned)
+
+### Failure Type
+
+**Category (select one):**
+- [ ] **Scope Understated**: Description understates or omits significant changes.
+- [ ] **Other/Mixed**: Multiple inconsistency types present simultaneously, or inconsistencies that don't fit cleanly into other categories.
+- [ ] **Placeholder/Incomplete Description**: Description uses generic, boilerplate, or placeholder text that doesn't describe actual changes.
+- [ ] **Phantom Changes**: Description claims changes were made, but no files were actually modified (zero files changed).
+- [ ] **Task Type Mismatch**: Description claims one task type (e.g., "fix") but code changes indicate a different task type (e.g., feature addition).
+- [ ] **Scope Overstated**: Description exaggerates or overstates the scope or impact of changes.
+- [ ] **Incorrect Claims**: Description makes specific factual claims about implementation that don't match the actual code changes.
+- [ ] **Stale/Unrelated Description**: Description appears to be copied from a different PR or is completely unrelated to the actual code changes.
+
+**Failure Evidence (describe the inconsistency):**
+
+[Brief description of how the PR description fails to match the code changes]
+
+---
+
+## ✅ Annotation Complete?
+
+Once the ANNOTATION SECTION and TAXONOMY CLASSIFICATION SECTION above are complete, move this file from `unannotated/` to `annotated/`.

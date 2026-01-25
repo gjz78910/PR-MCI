@@ -1,0 +1,9 @@
+category,count,percentage,description
+phantom_changes,196,45.370370370370374,PR description claims changes but zero files were actually changed
+understated_scope,95,21.99074074074074,Description understates or omits significant changes
+placeholder_or_incomplete_description,81,18.75,Generic/boilerplate or incomplete description not specific to changes
+other_mixed,29,6.712962962962964,Other inconsistencies or mixed failure modes between description and code
+misleading_specifics,13,3.009259259259259,PR description contains incorrect implementation details or misleading specifics
+overstated_scope,9,2.083333333333333,Description claims more significant changes than what was actually implemented
+vague_or_generic_claim,5,1.1574074074074074,Description is too brief/vague for the code changes
+intent_or_change_type_mismatch,4,0.9259259259259258,PR description indicates different intent or change type than actual changes

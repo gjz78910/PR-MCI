@@ -1,0 +1,40 @@
+{
+  "analysis_date": "2025-12-24 22:35:00",
+  "threshold_used": 0.61,
+  "false_positives": {
+    "total_count": 9,
+    "sampled_count": 9,
+    "by_agent": {
+      "Cursor": 6,
+      "OpenAI_Codex": 2,
+      "Copilot": 1
+    },
+    "by_task_type": {
+      "feat": 4,
+      "fix": 2,
+      "docs": 1,
+      "test": 1,
+      "chore": 1
+    },
+    "avg_similarity": 0.5507179487179488,
+    "patterns": []
+  },
+  "false_negatives": {
+    "total_count": 19,
+    "sampled_count": 19,
+    "by_agent": {
+      "Copilot": 8,
+      "Devin": 7,
+      "Claude_Code": 2,
+      "OpenAI_Codex": 2
+    },
+    "by_task_type": {
+      "feat": 7,
+      "fix": 6,
+      "chore": 4,
+      "docs": 2
+    },
+    "avg_similarity": 0.825438596491228,
+    "patterns": []
+  }
+}

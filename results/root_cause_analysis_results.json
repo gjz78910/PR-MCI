@@ -1,0 +1,28 @@
+{
+  "hypothesis_1": {
+    "files_changed": {
+      "high_median": 4.0,
+      "low_median": 3.0,
+      "ratio": 1.3333333333333333
+    },
+    "files_changed_outliers": 14,
+    "additions": {
+      "high_median": 141.5,
+      "low_median": 74.0,
+      "ratio": 1.912162162162162
+    },
+    "additions_outliers": 14,
+    "deletions": {
+      "high_median": 26.5,
+      "low_median": 9.0,
+      "ratio": 2.9444444444444446
+    },
+    "deletions_outliers": 14,
+    "total_churn": {
+      "high_median": 197.0,
+      "low_median": 95.0,
+      "ratio": 2.0736842105263156
+    },
+    "total_churn_outliers": 14
+  }
+}

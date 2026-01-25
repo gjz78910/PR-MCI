@@ -1,0 +1,17 @@
+category,example_num,pr_id,pr_number,agent,task_type,title,total_churn,files_changed,description_length,html_url
+overstated_scope,1,3214876564,5490,Claude_Code,fix,fix: critical issues in action chaining implementation,383,5,4528,https://github.com/elizaOS/eliza/pull/5490
+overstated_scope,2,3206405036,95,Claude_Code,fix,Fix TypeError when opts is undefined in main.ts,33,3,1410,https://github.com/fireship-io/flamethrower/pull/95
+phantom_changes,1,3131643166,7888,OpenAI_Codex,fix,Fix multiop update retry,0,0,560,https://github.com/temporalio/temporal/pull/7888
+phantom_changes,2,3204772289,3,Claude_Code,feat,feat: Implement MCP Server GUI Controller,0,0,4587,https://github.com/teddynote-lab/langconnect-client/pull/3
+understated_scope,1,3209551629,143,Cursor,refactor,Refactor document to new schema,554,8,106,https://github.com/jabrena/cursor-rules-java/pull/143
+understated_scope,2,3242405630,389,Cursor,docs,docs: update theme,103356,36,95,https://github.com/callstackincubator/react-native-bottom-tabs/pull/389
+misleading_specifics,1,3013411229,2674,Devin,feat,Add conda package support (closes #2673),193,8,776,https://github.com/crewAIInc/crewAI/pull/2674
+misleading_specifics,2,3251544513,497,Claude_Code,feat,"feat(store): implement full LiveStore events API with advanced filtering, streaming, and batch querying",1963,20,4359,https://github.com/livestorejs/livestore/pull/497
+other_mixed,1,3155615485,2063,Devin,feat,feat: add Claude Code GitHub Actions workflow,268,1,2274,https://github.com/liam-hq/liam/pull/2063
+other_mixed,2,3138264959,1831,Claude_Code,fix,🐛 fix: Preserve original skipBalance and skipNonce flags during mining (#1612),258174,126,3590,https://github.com/evmts/tevm-monorepo/pull/1831
+placeholder_or_incomplete_description,1,3187377508,6754,Copilot,fix,"[Failed] bug: parent, children, ancestors and descendants should be added to the restricted attributes and relationship names",0,0,5330,https://github.com/opsmill/infrahub/pull/6754
+placeholder_or_incomplete_description,2,3141477809,35251,Copilot,feat,[WIP] Run TypeSpec validation for Contoso.Management project (issue #35250),77987,703,753,https://github.com/Azure/azure-rest-api-specs/pull/35251
+vague_or_generic_claim,1,3209343376,2427,Cursor,test,test,150,1,13,https://github.com/malloydata/malloy/pull/2427
+vague_or_generic_claim,2,3130011634,13320,OpenAI_Codex,refactor,Astreriobid analytics: import common code between two adapters,18310,300,98,https://github.com/prebid/Prebid.js/pull/13320
+intent_or_change_type_mismatch,1,3242736120,9630,OpenAI_Codex,docs,Run elixir rosetta tests,2,1,254,https://github.com/mochilang/mochi/pull/9630
+intent_or_change_type_mismatch,2,2864376778,2019,Devin,docs,docs: improve clarity of performance metrics in README,295,7,563,https://github.com/cloudwalk/stratus/pull/2019

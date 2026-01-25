@@ -1,0 +1,11 @@
+{
+  "analysis_date": "2025-12-25 11:37:05",
+  "threshold_high": 0.6300000000000002,
+  "threshold_low": 0.5800000000000002,
+  "distribution": {
+    "aligned": 22723,
+    "misaligned": 355,
+    "partial": 169
+  },
+  "total_prs": 23247
+}

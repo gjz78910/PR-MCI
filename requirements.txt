@@ -1,0 +1,25 @@
+# MSR 2026 Mining Challenge - PR-MCI Analysis
+# Required dependencies
+
+# Data loading
+datasets>=2.14.0
+huggingface_hub>=0.16.0
+
+# Data processing
+pandas>=2.0.0
+numpy>=1.24.0
+
+# Visualization
+matplotlib>=3.7.0
+seaborn>=0.12.0
+
+# Statistics
+scipy>=1.10.0
+
+# Embeddings (optional but recommended for better MCI scores)
+sentence-transformers>=2.2.0
+scikit-learn>=1.2.0
+
+# Utilities
+tqdm>=4.65.0
+

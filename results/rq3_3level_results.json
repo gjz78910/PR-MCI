@@ -1,0 +1,62 @@
+{
+  "analysis_date": "2025-12-25 11:38:55",
+  "results": {
+    "acceptance": {
+      "aligned": 0.8004224794261321,
+      "partial": 0.7396449704142012,
+      "misaligned": 0.23661971830985915,
+      "is_intermediate": true,
+      "chi2": 675.7282089899974,
+      "p_value": 1.8513297693526045e-147
+    },
+    "comments": {
+      "aligned_mean": 0.6382079831008229,
+      "partial_mean": 0.6627218934911243,
+      "misaligned_mean": 0.27323943661971833,
+      "aligned_median": 0.0,
+      "partial_median": 0.0,
+      "misaligned_median": 0.0,
+      "is_intermediate": false,
+      "kruskal_wallis": {
+        "statistic": 13.323790017074536,
+        "p_value": 0.001278720885957529
+      }
+    },
+    "time_to_merge": {
+      "aligned_mean": 12.808848368139815,
+      "partial_mean": 26.971286429872496,
+      "misaligned_mean": 27.905687669376686,
+      "aligned_median": 0.0280555555555555,
+      "partial_median": 0.0679166666666666,
+      "misaligned_median": 0.34958333333333336,
+      "is_intermediate": true,
+      "kruskal_wallis": {
+        "statistic": 19.303292714731505,
+        "p_value": 6.431958679214008e-05
+      }
+    }
+  },
+  "summary": [
+    {
+      "outcome": "Acceptance Rate",
+      "aligned": "80.0%",
+      "partial": "74.0%",
+      "misaligned": "23.7%",
+      "is_intermediate": "Yes"
+    },
+    {
+      "outcome": "Comment Count (median)",
+      "aligned": "0.0",
+      "partial": "0.0",
+      "misaligned": "0.0",
+      "is_intermediate": "No"
+    },
+    {
+      "outcome": "Time to Merge (median, hours)",
+      "aligned": "0.0",
+      "partial": "0.1",
+      "misaligned": "0.3",
+      "is_intermediate": "Yes"
+    }
+  ]
+}
